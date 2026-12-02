@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Client, ServiceItem, Appointment, Gender } from '../types/salon';
-import { SERVICES, buildWhatsAppLink } from '../lib/constants';
+import { SERVICES } from '../lib/constants';
 import { supabase } from '../lib/supabase';
 
 interface NuevaCitaScreenProps {
@@ -19,26 +19,12 @@ const getTodayIso = (): string => {
   return `${y}-${m}-${day}`;
 };
 
-const formatDisplayDateSpanish = (isoDate: string): string => {
-  if (!isoDate) return '';
-  try {
-    const parts = isoDate.split('-');
-    if (parts.length === 3) {
-      const y = parseInt(parts[0], 10);
-      const m = parseInt(parts[1], 10);
-      const d = parseInt(parts[2], 10);
-      const dateObj = new Date(y, m - 1, d);
-      const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-      const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-      const todayIso = getTodayIso();
-      const isToday = isoDate === todayIso;
-      return `${isToday ? 'Hoy - ' : ''}${days[dateObj.getDay()], d} ${months[dateObj.getMonth()]} ${y}`;
-    }
-    return isoDate;
-  } catch {
-    return isoDate;
-  }
-};
+const normalizeText = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
 
 const MORNING_SLOTS = [
   '08:00 AM', '08:30 AM', '09:00 AM', '09:30 AM',
@@ -58,18 +44,18 @@ const EVENING_SLOTS = [
 
 const ALL_DAY_SLOTS = [...MORNING_SLOTS, ...AFTERNOON_SLOTS, ...EVENING_SLOTS];
 
-type DayPeriodFilter = 'todos' | 'manana' | 'tarde' | 'noche' | 'personalizado';
-
 export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
   clients: initialClients = [],
-  appointments = [],
   initialDate,
   onSaveAppointment,
   onCancel
 }) => {
   const [clientsList, setClientsList] = useState<Client[]>(initialClients);
   const [selectedClientId, setSelectedClientId] = useState<string>('custom');
-  const [isQuickClientOpen, setIsQuickClientOpen] = useState<boolean>(true);
+
+  // Estados del buscador rápido de clientes
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
 
   // Quick Client form fields
   const [clientName, setClientName] = useState('');
@@ -77,7 +63,19 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
   const [clientPhone, setClientPhone] = useState('');
   const [clientNotes, setClientNotes] = useState('');
 
-  // Cargar clientes directamente desde Supabase al abrir la pantalla para asegurar sincronización en tiempo real
+  useEffect(() => {
+    if (initialClients.length > 0) {
+      setClientsList((prev) => {
+        const map = new Map<string, Client>();
+        [...initialClients, ...prev].forEach((c) => {
+          if (c?.id) map.set(c.id, c);
+        });
+        return Array.from(map.values());
+      });
+    }
+  }, [initialClients]);
+
+  // Cargar clientes directamente desde Supabase al abrir la pantalla
   useEffect(() => {
     const fetchSupabaseClients = async () => {
       if (!supabase) return;
@@ -88,7 +86,6 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
           .order('created_at', { ascending: false });
 
         if (!error && data) {
-          // Combinamos los props y los de Supabase sin duplicados
           setClientsList(data);
         }
       } catch (err) {
@@ -98,95 +95,64 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
     fetchSupabaseClients();
   }, []);
 
+  // Filtrado en tiempo real por palabras, nombres, notas o teléfono
+  const filteredClients = useMemo(() => {
+    const q = normalizeText(searchQuery);
+    const digitsOnly = searchQuery.replace(/\D/g, '');
+
+    if (!q) {
+      return clientsList.slice(0, 12);
+    }
+
+    return clientsList.filter((c) => {
+      const nameMatch = normalizeText(c.name || '').includes(q);
+      const notesMatch = normalizeText(c.notes || '').includes(q);
+      const rawPhone = c.phone || '';
+      const phoneTextMatch = normalizeText(rawPhone).includes(q);
+      const phoneDigitsMatch =
+        digitsOnly.length >= 2 && rawPhone.replace(/\D/g, '').includes(digitsOnly);
+
+      return nameMatch || notesMatch || phoneTextMatch || phoneDigitsMatch;
+    });
+  }, [clientsList, searchQuery]);
+
+  const handleSelectClient = (client: Client) => {
+    setSelectedClientId(client.id);
+    setSearchQuery(client.name);
+    setClientName(client.name);
+    setClientGender(client.gender || 'female');
+    setClientPhone((client.phone || '').replace(/^\+?57\s*/, '').trim());
+    setClientNotes(client.notes || '');
+    setIsSearchOpen(false);
+  };
+
+  const handleClearClientSelection = () => {
+    setSelectedClientId('custom');
+    setSearchQuery('');
+    setClientName('');
+    setClientGender('female');
+    setClientPhone('');
+    setClientNotes('');
+    setIsSearchOpen(true);
+  };
+
   // Service Selection
   const [selectedServiceId, setSelectedServiceId] = useState<'semi' | 'trad' | 'care'>('semi');
 
   // Date and Time selection
   const [selectedDate, setSelectedDate] = useState(() => initialDate || getTodayIso());
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (initialDate) {
       setSelectedDate(initialDate);
     }
   }, [initialDate]);
 
   const [selectedTime, setSelectedTime] = useState('10:00 AM');
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [periodFilter, setPeriodFilter] = useState<DayPeriodFilter>('todos');
-  const [isAllDayUnfolded, setIsAllDayUnfolded] = useState(true);
-
-  // Check if a time slot is already booked for the selected date
-  const getSlotBookingInfo = (slotTime: string) => {
-    if (!appointments || appointments.length === 0) return null;
-    return appointments.find(
-      (a) =>
-        a.date === selectedDate &&
-        a.time.trim().toLowerCase() === slotTime.trim().toLowerCase() &&
-        a.status !== 'cancelled'
-    );
-  };
-
-  const getTimePeriodInfo = (timeStr: string) => {
-    if (timeStr.includes('AM')) {
-      return { label: 'Mañana', icon: 'light_mode', color: 'text-amber-700 bg-amber-50 border-amber-200' };
-    }
-    const hour = parseInt(timeStr.split(':')[0], 10);
-    if (hour === 12 || (hour >= 1 && hour < 5)) {
-      return { label: 'Tarde', icon: 'sunny', color: 'text-orange-700 bg-orange-50 border-orange-200' };
-    }
-    return { label: 'Noche', icon: 'bedtime', color: 'text-indigo-700 bg-indigo-50 border-indigo-200' };
-  };
-
   const [isSaving, setIsSaving] = useState(false);
 
   const currentService: ServiceItem =
     SERVICES.find((s) => s.id === selectedServiceId) || SERVICES[0];
-
-  const calculateEndTime = (startTime: string, durationMinutes: number): string => {
-    try {
-      const parts = startTime.trim().split(' ');
-      if (parts.length < 2) return '';
-      const [hStr, mStr] = parts[0].split(':');
-      let h = parseInt(hStr, 10);
-      const m = parseInt(mStr, 10);
-      const period = parts[1];
-      if (period === 'PM' && h < 12) h += 12;
-      if (period === 'AM' && h === 12) h = 0;
-
-      const totalMinutes = h * 60 + m + durationMinutes;
-      let endH = Math.floor(totalMinutes / 60) % 24;
-      const endM = totalMinutes % 60;
-      const endPeriod = endH >= 12 ? 'PM' : 'AM';
-      endH = endH % 12;
-      if (endH === 0) endH = 12;
-      const endHFormatted = endH < 10 ? `0${endH}` : `${endH}`;
-      const endMFormatted = endM < 10 ? `0${endM}` : `${endM}`;
-      return `${endHFormatted}:${endMFormatted} ${endPeriod}`;
-    } catch {
-      return '';
-    }
-  };
-
-  const displayName = clientName.trim() || 'Cliente';
-  const firstName = displayName.split(' ')[0];
-  const dynamicMessage =
-    clientGender === 'female'
-      ? `"¡Hola ${firstName}! ✨ Te recordamos tu cita de ${currentService.name} el ${selectedDate} a las ${selectedTime} en Nails & Style Lizeth Jhoana. ¡Te esperamos para consentirte! 💅💖"`
-      : `"¡Hola ${firstName}! ✂️ Te recordamos tu cita de ${currentService.name} el ${selectedDate} a las ${selectedTime} en Nails & Style Lizeth Jhoana. ¡Te esperamos para atenderte! 💈✨"`;
-
-  const handleClientSelectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const val = e.target.value;
-    setSelectedClientId(val);
-    if (val !== 'custom') {
-      const found = clientsList.find((c) => c.id === val);
-      if (found) {
-        setClientName(found.name);
-        setClientGender(found.gender);
-        setClientPhone(found.phone.replace('+57', '').trim());
-        setClientNotes(found.notes || '');
-      }
-    }
-  };
 
   const handleSaveOnly = async () => {
     if (!clientName.trim()) {
@@ -195,10 +161,16 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
     }
     setIsSaving(true);
     try {
-      const fullPhone = clientPhone.startsWith('+') ? clientPhone : `+57 ${clientPhone.trim()}`;
+      const cleanPhone = clientPhone.trim();
+      const fullPhone = !cleanPhone
+        ? ''
+        : cleanPhone.startsWith('+')
+        ? cleanPhone
+        : `+57 ${cleanPhone}`;
+
       await onSaveAppointment(
         {
-          client_name: clientName,
+          client_name: clientName.trim(),
           client_gender: clientGender,
           client_phone: fullPhone,
           service_id: currentService.id,
@@ -212,7 +184,7 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
         },
         selectedClientId === 'custom'
           ? {
-              name: clientName,
+              name: clientName.trim(),
               gender: clientGender,
               phone: fullPhone,
               notes: clientNotes,
@@ -235,6 +207,7 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
       <div className="flex items-center justify-between py-2 mb-2">
         <div className="flex items-center gap-2.5">
           <button
+            type="button"
             onClick={onCancel}
             className="w-10 h-10 rounded-full bg-white/80 backdrop-blur-md flex items-center justify-center text-[#23191d] shadow-xs active:scale-95 transition-transform border border-white"
             title="Regresar a Agenda"
@@ -266,37 +239,129 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] font-semibold text-[#564146]">
-              Seleccionar Cliente Registrado
-            </label>
+          {/* Buscador Predictivo de Clientes */}
+          <div className="flex flex-col gap-1.5 relative">
+            <div className="flex items-center justify-between">
+              <label className="text-[12px] font-semibold text-[#564146]">
+                Buscar Cliente Registrado
+              </label>
+              {(searchQuery || selectedClientId !== 'custom') && (
+                <button
+                  type="button"
+                  onClick={handleClearClientSelection}
+                  className="text-[11px] font-bold text-[#a62c5a] hover:underline"
+                >
+                  Limpiar / Nuevo
+                </button>
+              )}
+            </div>
+
             <div className="relative">
-              <select
-                value={selectedClientId}
-                onChange={handleClientSelectChange}
-                className="w-full h-12 pl-10 pr-9 bg-[#fff0f3]/70 border border-[#ffd9e1] rounded-2xl text-[13px] text-[#23191d] focus:outline-none focus:bg-white transition-colors appearance-none shadow-xs font-medium"
-              >
-                <option value="custom">Buscar o seleccionar otro cliente...</option>
-                {clientsList.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.phone})
-                  </option>
-                ))}
-              </select>
+              <input
+                type="text"
+                value={searchQuery}
+                onFocus={() => setIsSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setIsSearchOpen(true);
+                  if (selectedClientId !== 'custom') {
+                    setSelectedClientId('custom');
+                  }
+                }}
+                placeholder="Escribe nombre, palabra o celular (ej: Claudia, bloque 5)..."
+                className="w-full h-12 pl-10 pr-10 bg-[#fff0f3]/70 border border-[#ffd9e1] rounded-2xl text-[13px] text-[#23191d] focus:outline-none focus:bg-white transition-colors font-medium"
+              />
               <span className="material-symbols-outlined absolute left-3 top-3 text-[20px] text-[#a62c5a] pointer-events-none">
                 search
               </span>
-              <span className="material-symbols-outlined absolute right-3 top-3 text-[20px] text-[#897176] pointer-events-none">
-                expand_more
-              </span>
+
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={handleClearClientSelection}
+                  aria-label="Borrar búsqueda"
+                  className="absolute right-2.5 top-2.5 w-7 h-7 rounded-full flex items-center justify-center text-[#897176] hover:bg-[#ffd9e1]/60"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              )}
             </div>
+
+            {/* Lista desplegable filtrada en tiempo real */}
+            {isSearchOpen && (
+              <div className="mt-1 bg-white border border-[#ffd9e1] rounded-2xl shadow-lg max-h-56 overflow-y-auto divide-y divide-[#fff0f3] z-20">
+                <div className="px-3 py-2 bg-[#fff0f3]/60 flex items-center justify-between text-[11px] text-[#897176]">
+                  <span>
+                    {searchQuery.trim()
+                      ? `${filteredClients.length} coincidencia(s)`
+                      : 'Clientes recientes (escribe para filtrar todos)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsSearchOpen(false)}
+                    className="font-bold text-[#a62c5a]"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+
+                {filteredClients.length > 0 ? (
+                  filteredClients.map((c) => {
+                    const isSelected = selectedClientId === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleSelectClient(c)}
+                        className={`w-full text-left px-3.5 py-2.5 flex flex-col gap-0.5 transition-colors ${
+                          isSelected ? 'bg-[#ffe3ea]' : 'hover:bg-[#fff0f3]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-bold text-[#23191d]">
+                            {c.name}
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#a62c5a] shrink-0">
+                            {c.phone}
+                          </span>
+                        </div>
+                        {c.notes && (
+                          <span className="text-[11px] text-[#897176] line-clamp-1">
+                            {c.notes}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="p-3.5 text-center flex flex-col gap-2">
+                    <span className="text-[12px] text-[#897176]">
+                      No se encontró ningún cliente con "{searchQuery}".
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientName(searchQuery.trim());
+                        setSelectedClientId('custom');
+                        setIsSearchOpen(false);
+                      }}
+                      className="text-[12px] font-bold text-[#a62c5a] bg-[#fff0f3] py-1.5 px-3 rounded-xl self-center"
+                    >
+                      Usar "{searchQuery.trim()}" como cliente nuevo
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Formulario de Cliente Rápido */}
           <div className="p-3 bg-[#fff0f3]/50 rounded-2xl border border-[#ffd9e1]/70 flex flex-col gap-3 mt-1">
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-[#7e5713] font-bold uppercase tracking-wider">
-                Datos del Cliente para la Cita
+                {selectedClientId === 'custom'
+                  ? 'Datos del Cliente (Nuevo o Manual)'
+                  : 'Cliente Registrado Seleccionado'}
               </span>
               <span className="text-[11px] text-[#006b2e] font-semibold flex items-center gap-0.5">
                 <span className="material-symbols-outlined text-[14px]">bolt</span>
@@ -322,7 +387,9 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
                   type="button"
                   onClick={() => setClientGender('female')}
                   className={`h-10 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1 ${
-                    clientGender === 'female' ? 'bg-[#a62c5a] text-white' : 'bg-white text-[#564146] border border-[#ffd9e1]'
+                    clientGender === 'female'
+                      ? 'bg-[#a62c5a] text-white'
+                      : 'bg-white text-[#564146] border border-[#ffd9e1]'
                   }`}
                 >
                   Femenino (Ella ♀)
@@ -331,7 +398,9 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
                   type="button"
                   onClick={() => setClientGender('male')}
                   className={`h-10 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1 ${
-                    clientGender === 'male' ? 'bg-[#7e5713] text-white' : 'bg-white text-[#564146] border border-[#ffd9e1]'
+                    clientGender === 'male'
+                      ? 'bg-[#7e5713] text-white'
+                      : 'bg-white text-[#564146] border border-[#ffd9e1]'
                   }`}
                 >
                   Masculino (Él ♂)
@@ -434,4 +503,3 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
     </div>
   );
 };
-    
