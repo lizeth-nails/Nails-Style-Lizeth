@@ -14,16 +14,17 @@ export interface Client {
 }
 
 export interface ServiceItem {
-  id: 'semi' | 'trad' | 'care';
+  id: string;
   name: string;
   duration_minutes: number;
   duration_text: string;
   price_cop: number;
   price_formatted: string;
-  cycle_days: number;
-  description: string;
-  icon: string;
-  color_badge: string;
+  reminderDays?: number;
+  cycle_days?: number;
+  description?: string;
+  icon?: string;
+  color_badge?: string;
 }
 
 export interface Appointment {
@@ -33,7 +34,7 @@ export interface Appointment {
   client_name: string;
   client_gender: Gender;
   client_phone: string;
-  service_id: 'semi' | 'trad' | 'care';
+  service_id: string;
   service_name: string;
   service_price: number;
   date: string; // YYYY-MM-DD
@@ -52,7 +53,7 @@ export interface SmartReminder {
   client_gender: Gender;
   client_phone: string;
   service_name: string;
-  cycle_days: 15 | 25;
+  cycle_days: number;
   days_elapsed: number;
   is_urgent: boolean;
   appointment_date: string;
@@ -70,9 +71,9 @@ export interface SpecialDateCampaign {
   banner_url: string;
   banner_headline: string;
   banner_edition: string;
-  sample_message: string;
-  scheduled_date: string;
-  is_active: boolean;
+  sample_message?: string;
+  scheduled_date?: string;
+  is_active?: boolean;
 }
 
 export type ActiveTab = 'agenda' | 'nueva-cita' | 'recordatorios' | 'clientes';
