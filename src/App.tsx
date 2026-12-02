@@ -21,6 +21,21 @@ import {
 
 const SENT_REMINDERS_STORAGE_KEY = 'nails_style_sent_reminders_v1';
 
+function normalizeKey(text?: string): string {
+  return (text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizePhone(phone?: string): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
 function parseLocalDate(dateStr?: string): Date | null {
   if (!dateStr) return null;
   const clean = dateStr.trim().substring(0, 10);
@@ -43,18 +58,19 @@ function formatIsoDate(d: Date): string {
 }
 
 function getCycleDaysForService(serviceName: string): number {
-  const normalized = serviceName.toLowerCase().trim();
+  const normalized = normalizeKey(serviceName);
   const exactMatch = SERVICES.find(
-    (s) => s.name.toLowerCase().trim() === normalized
+    (s) => normalizeKey(s.name) === normalized
   );
-  if (exactMatch) return exactMatch.reminderDays;
+  if (exactMatch && exactMatch.reminderDays) return exactMatch.reminderDays;
 
   const partialMatch = SERVICES.find(
-    (s) =>
-      normalized.includes(s.name.toLowerCase().trim()) ||
-      s.name.toLowerCase().trim().includes(normalized)
+    (s) => {
+      const sKey = normalizeKey(s.name);
+      return normalized.includes(sKey) || sKey.includes(normalized);
+    }
   );
-  if (partialMatch) return partialMatch.reminderDays;
+  if (partialMatch && partialMatch.reminderDays) return partialMatch.reminderDays;
 
   if (normalized.includes('semipermanente pies')) return 30;
   if (normalized.includes('semipermanente') || normalized.includes('press on')) return 25;
@@ -129,7 +145,8 @@ export default function App() {
     today.setHours(12, 0, 0, 0);
     const msPerDay = 1000 * 60 * 60 * 24;
 
-    const latestApptByClient = new Map<string, { appt: Appointment; dateObj: Date }>();
+    // Agrupar citas válidas por teléfono (si existe) o por nombre normalizado
+    const latestApptByPerson = new Map<string, { appt: Appointment; dateObj: Date }>();
 
     appointments.forEach((appt) => {
       if (appt.status === 'cancelled') return;
@@ -137,48 +154,78 @@ export default function App() {
       if (!apptDate) return;
       if (apptDate.getTime() > today.getTime()) return;
 
-      const clientKey = (appt.client_id || appt.client_name).toLowerCase().trim();
-      const existing = latestApptByClient.get(clientKey);
-      if (!existing || apptDate.getTime() > existing.dateObj.getTime()) {
-        latestApptByClient.set(clientKey, { appt, dateObj: apptDate });
+      const phoneKey = normalizePhone(appt.client_phone);
+      const nameKey = normalizeKey(appt.client_name);
+      const personKey = phoneKey ? `tel:${phoneKey}` : `name:${nameKey}`;
+      if (!personKey || personKey === 'name:') return;
+
+      const existing = latestApptByPerson.get(personKey);
+      if (!existing || apptDate.getTime() >= existing.dateObj.getTime()) {
+        latestApptByPerson.set(personKey, { appt, dateObj: apptDate });
       }
     });
 
     const generated: SmartReminder[] = [];
 
-    latestApptByClient.forEach(({ appt, dateObj }) => {
-      const clientRecord = clients.find(
-        (c) =>
+    latestApptByPerson.forEach(({ appt, dateObj }, personKey) => {
+      const apptPhoneKey = normalizePhone(appt.client_phone);
+      const apptNameKey = normalizeKey(appt.client_name);
+
+      const clientRecord = clients.find((c) => {
+        const cPhoneKey = normalizePhone(c.phone);
+        const cNameKey = normalizeKey(c.name);
+        return (
           c.id === appt.client_id ||
-          c.name.toLowerCase().trim() === appt.client_name.toLowerCase().trim()
-      );
+          (apptPhoneKey && cPhoneKey && apptPhoneKey === cPhoneKey) ||
+          (apptNameKey && cNameKey && apptNameKey === cNameKey)
+        );
+      });
+
+      let effectiveDateObj = dateObj;
+      let effectiveServiceName = appt.service_name;
+
+      const clientLastDate = parseLocalDate(clientRecord?.last_service_date);
+      if (
+        clientLastDate &&
+        clientLastDate.getTime() <= today.getTime() &&
+        clientLastDate.getTime() > effectiveDateObj.getTime()
+      ) {
+        effectiveDateObj = clientLastDate;
+        if (clientRecord?.last_service_name) {
+          effectiveServiceName = clientRecord.last_service_name;
+        }
+      }
 
       const phone = appt.client_phone || clientRecord?.phone || '';
       const gender = appt.client_gender || clientRecord?.gender || 'female';
       const avatar = clientRecord?.avatar_url || '';
-      const cycleDays = getCycleDaysForService(appt.service_name);
-      const daysElapsed = Math.floor((today.getTime() - dateObj.getTime()) / msPerDay);
+      const cycleDays = getCycleDaysForService(effectiveServiceName);
+      const daysElapsed = Math.max(
+        0,
+        Math.floor((today.getTime() - effectiveDateObj.getTime()) / msPerDay)
+      );
 
       if (daysElapsed >= cycleDays - 1 && daysElapsed <= 90) {
-        const targetDateObj = new Date(dateObj);
+        const targetDateObj = new Date(effectiveDateObj);
         targetDateObj.setDate(targetDateObj.getDate() + cycleDays);
-        const apptIsoDate = formatIsoDate(dateObj);
+        const apptIsoDate = formatIsoDate(effectiveDateObj);
 
-        const firstName = appt.client_name.split(' ')[0];
+        const displayClientName = appt.client_name || clientRecord?.name || 'Cliente';
+        const firstName = displayClientName.split(' ')[0];
         const isOverdue = daysElapsed > cycleDays;
 
         const whatsappMessage =
           gender === 'female'
-            ? `¡Hola ${firstName}! ✨ Te recordamos que han pasado ${daysElapsed} días desde tu servicio de ${appt.service_name}. ¡Es momento de consentir tus manos y pies en Nails & Style Lizeth Jhoana! 💅💖 ¿Te agendo tu cita?`
-            : `¡Hola ${firstName}! ✨ Te escribimos de Nails & Style Lizeth Jhoana para recordarte que ya pasaron ${daysElapsed} días desde tu ${appt.service_name}. ¡Agenda tu turno para mantener el cuidado de tus uñas! 🧴👌`;
+            ? `¡Hola ${firstName}! ✨ Te recordamos que han pasado ${daysElapsed} días desde tu servicio de ${effectiveServiceName}. ¡Es momento de consentir tus manos y pies en Nails & Style Lizeth Jhoana! 💅💖 ¿Te agendo tu cita?`
+            : `¡Hola ${firstName}! ✨ Te escribimos de Nails & Style Lizeth Jhoana para recordarte que ya pasaron ${daysElapsed} días desde tu ${effectiveServiceName}. ¡Agenda tu turno para mantener el cuidado de tus uñas! 🧴👌`;
 
         generated.push({
-          id: `rem-${appt.id}-${apptIsoDate}`,
-          client_id: appt.client_id || clientRecord?.id || appt.id,
-          client_name: appt.client_name,
+          id: `rem-${personKey}-${apptIsoDate}`,
+          client_id: clientRecord?.id || appt.client_id || appt.id,
+          client_name: displayClientName,
           client_gender: gender,
           client_phone: phone,
-          service_name: appt.service_name,
+          service_name: effectiveServiceName,
           cycle_days: cycleDays,
           days_elapsed: daysElapsed,
           is_urgent: isOverdue,
@@ -234,8 +281,22 @@ export default function App() {
     apptData: Partial<Appointment>,
     newClientData?: Partial<Client>
   ) => {
-    if (newClientData) {
-      const savedClient = await createOrUpdateClient(newClientData);
+    const clientPayload: Partial<Client> = newClientData
+      ? { ...newClientData }
+      : {
+          name: apptData.client_name,
+          gender: apptData.client_gender,
+          phone: apptData.client_phone
+        };
+
+    if (clientPayload.name) {
+      if (apptData.date) {
+        clientPayload.last_service_date = apptData.date;
+      }
+      if (apptData.service_name) {
+        clientPayload.last_service_name = apptData.service_name;
+      }
+      const savedClient = await createOrUpdateClient(clientPayload);
       setClients((prev) => [savedClient, ...prev.filter((c) => c.id !== savedClient.id)]);
       apptData.client_id = savedClient.id;
     }
