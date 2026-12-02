@@ -26,6 +26,17 @@ const normalizeText = (text: string): string =>
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
 
+const formatCurrencyCop = (amount: number): string =>
+  `$${amount.toLocaleString('es-CO')} COP`;
+
+const formatTotalDuration = (totalMinutes: number): string => {
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours === 0) return `${mins} min`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+};
+
 const MORNING_SLOTS = [
   '08:00 AM', '08:30 AM', '09:00 AM', '09:30 AM',
   '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM'
@@ -136,8 +147,42 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
     setIsSearchOpen(true);
   };
 
-  // Service Selection
-  const [selectedServiceId, setSelectedServiceId] = useState<'semi' | 'trad' | 'care'>('semi');
+  // Selección MÚLTIPLE de servicios
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([
+    SERVICES[0]?.id || 'mani-pedi'
+  ]);
+
+  const toggleService = (serviceId: string) => {
+    setSelectedServiceIds((prev) => {
+      if (prev.includes(serviceId)) {
+        // Evitar dejar 0 servicios si es el único seleccionado
+        if (prev.length === 1) return prev;
+        return prev.filter((id) => id !== serviceId);
+      }
+      return [...prev, serviceId];
+    });
+  };
+
+  const selectedServices: ServiceItem[] = useMemo(() => {
+    const matched = SERVICES.filter((s) => selectedServiceIds.includes(s.id));
+    return matched.length > 0 ? matched : [SERVICES[0]];
+  }, [selectedServiceIds]);
+
+  const combinedServiceSummary = useMemo(() => {
+    const combinedName = selectedServices.map((s) => s.name).join(' + ');
+    const combinedIds = selectedServices.map((s) => s.id).join('+');
+    const totalPrice = selectedServices.reduce((acc, s) => acc + (s.price_cop || 0), 0);
+    const totalMinutes = selectedServices.reduce((acc, s) => acc + (s.duration_minutes || 45), 0);
+
+    return {
+      ids: combinedIds,
+      name: combinedName,
+      totalPrice,
+      formattedPrice: formatCurrencyCop(totalPrice),
+      totalMinutes,
+      durationText: formatTotalDuration(totalMinutes)
+    };
+  }, [selectedServices]);
 
   // Date and Time selection
   const [selectedDate, setSelectedDate] = useState(() => initialDate || getTodayIso());
@@ -151,14 +196,16 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
   const [selectedTime, setSelectedTime] = useState('10:00 AM');
   const [isSaving, setIsSaving] = useState(false);
 
-  const currentService: ServiceItem =
-    SERVICES.find((s) => s.id === selectedServiceId) || SERVICES[0];
-
   const handleSaveOnly = async () => {
     if (!clientName.trim()) {
       alert('Por favor introduce el nombre del cliente');
       return;
     }
+    if (selectedServices.length === 0) {
+      alert('Por favor selecciona al menos un servicio');
+      return;
+    }
+
     setIsSaving(true);
     try {
       const cleanPhone = clientPhone.trim();
@@ -173,12 +220,12 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
           client_name: clientName.trim(),
           client_gender: clientGender,
           client_phone: fullPhone,
-          service_id: currentService.id,
-          service_name: currentService.name,
-          service_price: currentService.price_cop,
+          service_id: combinedServiceSummary.ids,
+          service_name: combinedServiceSummary.name,
+          service_price: combinedServiceSummary.totalPrice,
           date: selectedDate,
           time: selectedTime,
-          duration_text: currentService.duration_text,
+          duration_text: combinedServiceSummary.durationText,
           notes: clientNotes,
           status: 'confirmed'
         },
@@ -421,38 +468,78 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
           </div>
         </section>
 
-        {/* 2. SECCIÓN SERVICIO */}
+        {/* 2. SECCIÓN SERVICIOS (SELECCIÓN MÚLTIPLE) */}
         <section className="bg-white/85 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-[0_4px_20px_rgba(224,90,135,0.06)] flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-[#a62c5a]">
               <span className="material-symbols-outlined text-[20px]">spa</span>
-              <h2 className="text-[15px] font-bold text-[#23191d]">Servicio del Catálogo</h2>
+              <h2 className="text-[15px] font-bold text-[#23191d]">Servicios a Realizar</h2>
             </div>
             <span className="text-[11px] text-[#7e5713] font-bold uppercase tracking-wider">
               Paso 2 de 3
             </span>
           </div>
 
+          <p className="text-[11px] text-[#897176] -mt-1">
+            Toca uno o varios servicios para combinarlos en la misma cita:
+          </p>
+
           <div className="flex flex-col gap-2">
             {SERVICES.map((srv) => {
-              const isSelected = selectedServiceId === srv.id;
+              const isSelected = selectedServiceIds.includes(srv.id);
               return (
                 <div
                   key={srv.id}
-                  onClick={() => setSelectedServiceId(srv.id)}
-                  className={`p-3 rounded-2xl cursor-pointer transition-all border ${
+                  onClick={() => toggleService(srv.id)}
+                  className={`p-3 rounded-2xl cursor-pointer transition-all border select-none ${
                     isSelected
                       ? 'bg-[#c64673] text-white border-[#a62c5a] shadow-md'
                       : 'bg-[#fff0f3]/70 hover:bg-[#fff0f3] text-[#23191d] border-[#ffd9e1]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[14px] font-bold">{srv.name}</span>
-                    <span className="text-[14px] font-bold">{srv.price_formatted}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="material-symbols-outlined text-[20px]">
+                        {isSelected ? 'check_box' : 'check_box_outline_blank'}
+                      </span>
+                      <div className="flex flex-col">
+                        <span className="text-[14px] font-bold leading-tight">{srv.name}</span>
+                        <span
+                          className={`text-[11px] ${
+                            isSelected ? 'text-white/85' : 'text-[#897176]'
+                          }`}
+                        >
+                          Duración aprox: {srv.duration_text}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[13px] font-bold shrink-0">{srv.price_formatted}</span>
                   </div>
                 </div>
               );
             })}
+          </div>
+
+          {/* Resumen de servicios combinados */}
+          <div className="mt-1 p-3 rounded-2xl bg-[#fff0f3] border border-[#ffd9e1] flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#891345]">
+                Resumen ({selectedServices.length}{' '}
+                {selectedServices.length === 1 ? 'servicio' : 'servicios'})
+              </span>
+              <span className="text-[11px] font-semibold text-[#564146]">
+                Tiempo total: {combinedServiceSummary.durationText}
+              </span>
+            </div>
+            <p className="text-[12px] font-semibold text-[#23191d] leading-snug">
+              {combinedServiceSummary.name}
+            </p>
+            <div className="flex items-center justify-between pt-1 border-t border-[#ffd9e1]/80">
+              <span className="text-[12px] font-bold text-[#564146]">Total a cobrar:</span>
+              <span className="text-[15px] font-extrabold text-[#a62c5a]">
+                {combinedServiceSummary.formattedPrice}
+              </span>
+            </div>
           </div>
         </section>
 
@@ -497,7 +584,9 @@ export const NuevaCitaScreen: React.FC<NuevaCitaScreenProps> = ({
           onClick={handleSaveOnly}
           className="w-full py-3.5 bg-gradient-to-r from-[#a62c5a] to-[#c64673] text-white font-bold rounded-2xl shadow-md hover:opacity-95 transition-all text-sm uppercase tracking-wider"
         >
-          {isSaving ? 'Guardando Cita...' : 'Confirmar y Guardar Cita'}
+          {isSaving
+            ? 'Guardando Cita...'
+            : `Confirmar Cita • ${combinedServiceSummary.formattedPrice}`}
         </button>
       </div>
     </div>
